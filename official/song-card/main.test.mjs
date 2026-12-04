@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { checkPluginManifest, sha256 } from '../../scripts/lib.mjs'
-import plugin, { cardsFor, covers, pickTheme, themesOf, lookupUrl, watch } from './main.js'
+import plugin, { cardsFor, covers, pickTheme, themesOf, lookupRequest, watch } from './main.js'
 
 const read = (name) => readFileSync(new URL(name, import.meta.url))
 const manifest = JSON.parse(read('plugin.json').toString('utf8'))
@@ -26,49 +26,82 @@ test('a click searches on the service picked in the settings: one approved page 
   }
   // It asks for the card, for what plays, and for the one lookup it makes.
   assert.deepEqual(manifest.permissions.scopes, ['network', 'player.events', 'player.card'])
-  assert.equal(manifest.permissions.network.domains[0], 'api.animethemes.moe')
+  assert.deepEqual(manifest.permissions.network.domains.filter((domain) => domain.endsWith('animethemes.moe')), [new URL(lookupRequest(1).url).hostname])
 })
 
-test('asks the database by the AniList ID, with each theme\'s song, artists and episodes', () => {
-  assert.equal(lookupUrl(154587), 'https://api.animethemes.moe/anime/?fields[anime]=id&filter[has]=resources&filter[external_id]=154587&filter[site]=AniList'
-    + '&include=animethemes.animethemeentries,animethemes.song.artists')
+test('asks the database one question, posted as JSON to its GraphQL endpoint', () => {
+  const { url, init } = lookupRequest(700001)
+  assert.equal(url, 'https://rs.animethemes.moe/graphql')
+  assert.equal(init.method, 'POST')
+  assert.equal(init.headers['Content-Type'], 'application/json')
+  const { query, variables } = JSON.parse(init.body)
+  assert.deepEqual(variables, { id: 700001 })
+  assert.match(query, /filterAnimeByExternalSite\(site: ANILIST, id: \$id\)/)
+  // Everything the reading below looks for is asked for.
+  for (const field of ['type', 'sequence', 'romaji', 'native', 'role', 'as', 'main', 'episodes']) assert.ok(query.includes(field), field)
 })
 
-// An answer as the database gives it: every attribute on the object, each relation under its own name.
+// An answer as the database gives it: the shows that carry the ID, each with its themes, their
+// entries, and the song's staff.
 const answer = {
-  anime: [{
-    id: 3100, name: 'Sousou no Frieren', slug: 'sousou_no_frieren', season: 'Fall', year: 2023, created_at: '2018-01-01T00:00:00Z',
-    animethemes: [
+  data: { filterAnimeByExternalSite: [{
+    id: 8800, slug: 'blue_lantern_report',
+    themes: [
       {
-        id: 9001, type: 'OP', sequence: 1, slug: 'OP1-1', created_at: '2023-10-01T00:00:00Z',
-        song: { id: 6501, title: 'Yuuzurenai', created_at: '2023-10-01T00:00:00Z', artists: [{ id: 401, name: 'YOASOBI', slug: 'yoasobi', created_at: '2023-10-01T00:00:00Z' }] },
-        animethemeentries: [
-          { id: 1, version: 1, episodes: '1-12', nsfw: false, spoiler: false, notes: null, created_at: '2023-10-01T00:00:00Z' },
-          { id: 2, version: 2, episodes: '1-12', nsfw: false, spoiler: false, notes: 'BD', created_at: '2024-03-01T00:00:00Z' },
+        id: 501, type: 'OP', sequence: 1,
+        song: {
+          id: 601, title: { romaji: 'Paper Kite Parade', native: '紙凧のパレード' },
+          staff: [
+            { role: 'Arrangement', as: null, artist: { id: 1, name: { main: 'Moss and Marble', native: null } } },
+            { role: 'Performance', as: null, artist: { id: 2, name: { main: 'The Tin Sparrows', native: null } } },
+          ],
+        },
+        entries: [
+          { id: 1, version: 1, episodes: '1-12', nsfw: false, spoiler: false },
+          { id: 2, version: 2, episodes: '1-12', nsfw: false, spoiler: true },
         ],
       },
       {
-        id: 9002, type: 'ED', sequence: 1, slug: 'ED1', created_at: '2023-10-01T00:00:00Z',
-        song: { id: 6502, title: 'Anytime Anywhere', artists: [{ id: 402, name: 'Mili', slug: 'mili' }] },
-        animethemeentries: [{ id: 3, version: 1, episodes: null, nsfw: false, spoiler: false, notes: null }],
+        id: 502, type: 'ED', sequence: 1,
+        song: { id: 602, title: { romaji: 'Night Bus Home', native: null }, staff: [{ role: 'Performance', as: 'Bus Children', artist: { id: 3, name: { main: 'Choir Nine', native: null } } }] },
+        entries: [{ id: 3, version: 1, episodes: null, nsfw: false, spoiler: false }],
       },
-      { id: 9003, type: 'OP', sequence: 2, slug: 'OP1-2', animethemeentries: [{ id: 4, version: 1, episodes: '16-' }] },
-      { id: 9004, type: 'OP', sequence: 3, slug: 'OP2', song: { id: 6503, title: '   ', artists: [] } },
+      { id: 503, type: 'IN', sequence: 1, song: { title: { romaji: 'Song Between Scenes' } }, entries: [] },
+      { id: 504, type: 'OP', sequence: 2, entries: [{ id: 4, version: 1, episodes: '16-' }] },
+      { id: 505, type: 'OP', sequence: 3, song: { title: { romaji: '   ', native: '  ' }, staff: [] }, entries: [] },
     ],
-  }],
+  }] },
 }
 
-test('reads out of an answer what the cards need: the song, its artists, and the episodes each theme plays over', () => {
+test('reads out of an answer what the cards need: the song, who performs it, and the episodes each theme plays over', () => {
   assert.deepEqual(themesOf(answer), [
-    { type: 'OP', sequence: 1, title: 'Yuuzurenai', artists: ['YOASOBI'], entries: ['1-12', '1-12'] },
-    { type: 'ED', sequence: 1, title: 'Anytime Anywhere', artists: ['Mili'], entries: [''] },
+    { type: 'OP', sequence: 1, title: 'Paper Kite Parade', artists: ['The Tin Sparrows'], entries: ['1-12', '1-12'] },
+    { type: 'ED', sequence: 1, title: 'Night Bus Home', artists: ['Bus Children'], entries: [''] },
   ])
-  assert.deepEqual(themesOf({ anime: [] }), [])
+  assert.deepEqual(themesOf({ data: { filterAnimeByExternalSite: [] } }), [], 'a show the database does not know')
+  assert.deepEqual(themesOf({ data: { filterAnimeByExternalSite: null } }), [])
   assert.deepEqual(themesOf({}), [])
   assert.deepEqual(themesOf(null), [])
-  // A theme with several artists keeps their names in order, and long ones are cut to what a card can show.
-  const many = { anime: [{ animethemes: [{ type: 'ED', song: { title: 'A'.repeat(200), artists: [{ name: ' One ' }, { name: 'Two' }, null, { name: '  ' }] }, animethemeentries: [] }] }] }
-  assert.deepEqual(themesOf(many), [{ type: 'ED', sequence: 1, title: 'A'.repeat(120), artists: ['One', 'Two'], entries: [] }])
+  // A theme with several performers keeps their names in order, without repeats, and long ones are
+  // cut to what a card can show. A title only in Japanese is used as it is.
+  const many = {
+    data: { filterAnimeByExternalSite: [{ themes: [
+      { type: 'ED', sequence: null, song: { title: { romaji: 'A'.repeat(200) }, staff: [
+        { role: 'Performance', artist: { name: { main: ' One ' } } },
+        { role: 'Performance', as: '  ', artist: { name: { main: 'Two' } } },
+        null,
+        { role: 'Composition', artist: { name: { main: 'Not Heard' } } },
+        { role: 'Performance', artist: { name: { main: 'One' } } },
+        { role: 'Performance', artist: { name: { main: '   ' } } },
+        { role: 'Performance', artist: null },
+      ] }, entries: [{ episodes: 3 }] },
+      { type: 'OP', song: { title: { romaji: null, native: '夜のうた' }, staff: [{ role: 'Lyrics', artist: { name: { main: 'Only Words' } } }] }, entries: [{}, null] },
+    ] }] },
+  }
+  assert.deepEqual(themesOf(many), [
+    { type: 'ED', sequence: 1, title: 'A'.repeat(120), artists: ['One', 'Two'], entries: [''] },
+    { type: 'OP', sequence: 1, title: '夜のうた', artists: [], entries: ['', ''] },
+  ])
 })
 
 test('an entry plays over the episodes its text says, and with no text over the whole series', () => {
@@ -117,7 +150,7 @@ test('with no episode number, a theme for the whole series comes first, and fail
   assert.equal(pickTheme([], 0), null)
 })
 
-test('builds a card for the opening and one for the ending, each with the song and its artists', () => {
+test('builds a card for the opening and one for the ending, each with the song and who performs it', () => {
   const first = theme('OP', 1, 'First', ['1-']), later = theme('OP', 2, 'Second', ['13-']), last = theme('ED', 1, 'Last', ['1-'])
   first.artists = ['A', 'B']
   later.artists = []
@@ -129,22 +162,24 @@ test('builds a card for the opening and one for the ending, each with the song a
 
 const closed = { open: false }
 const opening = [{ kind: 'recap', start: 0, end: 20 }, { kind: 'op', start: 90, end: 180 }]
-const playing = (episode, segments = opening, anilistId = 154587) => ({ open: true, title: 'Sousou no Frieren', episode, anilistId, position: 120, duration: 1440, paused: false, segments })
+const playing = (episode, segments = opening, anilistId = 700001) => ({ open: true, title: 'Blue Lantern Report', episode, anilistId, position: 120, duration: 1440, paused: false, segments })
 const DAY = 24 * 60 * 60 * 1000
 const WEEK = 7 * DAY
 
 /** A plugin host answering from a script: one status per step (the last one repeats), one answer to
- *  every lookup, and what the plugin sent. `clock.t` is what the plugin thinks the time is. */
+ *  every lookup, and what the plugin sent, each request with its address and options. `clock.t` is
+ *  what the plugin thinks the time is. */
 function host({ statuses, lookup = answer, ok = true, status = 200, throws = false } = {}) {
-  const calls = { fetch: 0, cards: [], log: [], storage: new Map() }
+  const calls = { fetch: 0, requests: [], cards: [], log: [], storage: new Map() }
   const clock = { t: 1_000_000_000 }
   let step = 0
   const api = {
     player: { status: async () => statuses[Math.min(step++, statuses.length - 1)] },
     ui: { setCard: async (state) => { calls.cards.push(structuredClone(state)) } },
     storage: { get: async (key) => calls.storage.get(key) ?? null, set: async (key, value) => { calls.storage.set(key, value) } },
-    fetch: async () => {
+    fetch: async (url, init) => {
       calls.fetch++
+      calls.requests.push([url, init])
       if (throws) throw new Error('refused')
       return { ok, status, json: async () => lookup }
     },
@@ -153,12 +188,15 @@ function host({ statuses, lookup = answer, ok = true, status = 200, throws = fal
   return { api, calls, clock, tick: watch(api, { now: () => clock.t }) }
 }
 
-const both = [{ segment: 'op', title: 'Yuuzurenai', subtitle: 'YOASOBI' }, { segment: 'ed', title: 'Anytime Anywhere', subtitle: 'Mili' }]
+const both = [{ segment: 'op', title: 'Paper Kite Parade', subtitle: 'The Tin Sparrows' }, { segment: 'ed', title: 'Night Bus Home', subtitle: 'Bus Children' }]
 
 test('while an opening plays, it looks the songs up once per show and episode and sends both cards', async () => {
   const { tick, calls } = host({ statuses: [playing(5), playing(5), playing(5)] })
   await tick()
   assert.equal(calls.fetch, 1)
+  // The lookup is the question posted to the endpoint, as the plugin writes it.
+  const { url, init } = lookupRequest(700001)
+  assert.deepEqual(calls.requests, [[url, init]])
   assert.deepEqual(calls.cards, [both])
   await tick()
   await tick()
@@ -218,6 +256,23 @@ test('a failed lookup leaves no card, says why in the log, and is tried again fi
   assert.match(refused.calls.log[0], /could not look the songs up: refused/)
 })
 
+test('an answer the endpoint could not give comes back as a success with an errors block: that is a failed lookup', async () => {
+  const errors = host({ statuses: [playing(5), playing(5), playing(5)], lookup: { errors: [{ message: 'Unknown field "romaji" on type "ArtistName".' }] } })
+  await errors.tick()
+  await errors.tick()
+  assert.deepEqual(errors.calls.cards, [])
+  assert.equal(errors.calls.fetch, 1)
+  assert.match(errors.calls.log[0], /could not look the songs up: AnimeThemes could not answer: Unknown field "romaji"/)
+  errors.clock.t += 5 * MINUTE
+  await errors.tick()
+  assert.equal(errors.calls.fetch, 2)
+
+  const empty = host({ statuses: [playing(5), playing(5)], lookup: { data: null } })
+  await empty.tick()
+  assert.deepEqual(empty.calls.cards, [])
+  assert.match(empty.calls.log[0], /could not answer: nothing came back/)
+})
+
 test('when the database comes back during an episode, the card follows at the next try', async () => {
   const { api, tick, calls, clock } = host({ statuses: [playing(5), playing(5), playing(5)] })
   let up = false
@@ -236,7 +291,7 @@ test('when the database comes back during an episode, the card follows at the ne
 })
 
 test('a show the database has nothing for is asked again after a day, and one it knows is kept for a week', async () => {
-  const absent = host({ statuses: [playing(5), playing(5), playing(5)], lookup: { anime: [] } })
+  const absent = host({ statuses: [playing(5), playing(5), playing(5)], lookup: { data: { filterAnimeByExternalSite: [] } } })
   await absent.tick()
   absent.clock.t += DAY - 1000
   await absent.tick()

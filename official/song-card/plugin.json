@@ -5,12 +5,12 @@
   "pluginApi": 3,
   "id": "watch.izumi.song-card",
   "name": "Song card",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Izumi",
   "description": "Shows the song of the opening or ending that plays, as a card over the video. Click it to search on the music service you pick in the settings. Looks the song up on AnimeThemes, by the show's AniList ID.",
   "main": {
     "path": "main.js",
-    "sha256": "7884d6a382c220621a8feceafd98693e3fbd6d4f13a0c564f04860aabb0a23e9"
+    "sha256": "5e63db75f0c886340a498aafff7640d49d57eccccbff6bc2533c4f5724148830"
   },
   "permissions": {
     "scopes": [
@@ -20,7 +20,7 @@
     ],
     "network": {
       "domains": [
-        "api.animethemes.moe",
+        "rs.animethemes.moe",
         "music.youtube.com",
         "open.spotify.com",
         "music.apple.com",
