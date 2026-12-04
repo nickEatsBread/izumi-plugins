@@ -277,8 +277,8 @@ export async function resolveSource(listing, io, { verify = true } = {}) {
 
 // What izumi's plugin runtime accepts in plugin.json (src/lib/plugins/manifest.ts in the client).
 // Keep these in step with it.
-const PLUGIN_SCOPES = ['network', 'signin', 'player.events', 'player.control', 'player.subtitles', 'player.panel']
-const PLUGIN_API = 2
+const PLUGIN_SCOPES = ['network', 'signin', 'player.events', 'player.control', 'player.subtitles', 'player.panel', 'player.card']
+const PLUGIN_API = 3
 const SETTING_TYPES = ['text', 'secret', 'toggle', 'select', 'number', 'url']
 const PLUGIN_ID = /^[a-z0-9]+(?:[.-][a-z0-9]+)+$/
 const DOMAIN = /^(\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
@@ -322,6 +322,17 @@ function checkSetting(value) {
     need(['string', 'number', 'boolean'].includes(typeof value.default), `plugin setting ${id} has an invalid default`)
   }
   return { id, type: value.type }
+}
+
+/** Whether a host is the domain itself or, for `*.example.com`, one level or more under it. */
+const domainMatches = (hostname, domain) => domain.startsWith('*.') ? hostname.endsWith(domain.slice(1)) && hostname.length > domain.length - 1 : hostname === domain
+
+/** Where a card's search template points once `{q}` has a value in it: an https page with `{q}`
+ *  once, on one of the plugin's fixed domains. A click only ever opens what the user approved. */
+function cardPage(template, domains) {
+  if (!template.startsWith('https://') || template.split('{q}').length !== 2 || !URL.canParse(template.replace('{q}', 'q'))) return null
+  const url = new URL(template.replace('{q}', 'q'))
+  return !url.username && !url.password && domains.some((domain) => domainMatches(url.hostname.toLowerCase(), domain)) ? url : null
 }
 
 /** Checks plugin.json the way izumi's runtime does. Returns what the listing needs, and the grant
@@ -371,6 +382,20 @@ export function checkPluginManifest(raw) {
     const panel = object(raw.panel, 'panel')
     field(panel.label, 'panel.label', 40)
     field(panel.placeholder, 'panel.placeholder', 120)
+  }
+  if (raw.card !== undefined) {
+    need(scopes.includes('player.card'), 'a player card needs the "player.card" permission')
+    const card = object(raw.card, 'card')
+    const setting = field(card.setting, 'card.setting', 40)
+    need(settings.find((s) => s.id === setting)?.type === 'select', 'card.setting must name a "select" setting: where a click searches')
+    const pages = Object.entries(object(card.search, 'card.search'))
+    need(pages.length >= 1 && pages.length <= 20, 'a player card needs between 1 and 20 search templates')
+    // A click opens the page in the browser itself. Its host must be among the fixed domains, never
+    // the address of the fromSetting setting.
+    for (const [value, raw] of pages) {
+      const template = field(raw, `card search "${value}"`, 300)
+      need(cardPage(template, domains), `plugin card search "${value}" must be an https page with {q} once, on one of the plugin's network domains`)
+    }
   }
   const grant = JSON.stringify({ scopes: [...scopes].sort(), domains: [...domains].sort(), fromSetting: fromSetting ?? null })
   return { id, name, version, author, description, pluginApi: raw.pluginApi, main: { path: mainPath, sha256: mainSha }, grant }

@@ -6,4 +6,4 @@ Plugins izumi itself maintains. Each is listed like any other plugin: a listing 
 `main`, the hourly job checks and scans the plugin's folder at that commit before it moves the pin.
 
 Jump to a moment was first published in the izumi app repository, under the GPL-3.0-or-later
-licence, and keeps that licence here.
+licence, and keeps that licence here. Song card was written for this repository, under its licence.

@@ -1,0 +1,80 @@
+{
+  "app": "izumi",
+  "kind": "plugin",
+  "schemaVersion": 1,
+  "pluginApi": 3,
+  "id": "watch.izumi.song-card",
+  "name": "Song card",
+  "version": "1.0.0",
+  "author": "Izumi",
+  "description": "Shows the song of the opening or ending that plays, as a card over the video. Click it to search on the music service you pick in the settings. Looks the song up on AnimeThemes, by the show's AniList ID.",
+  "main": {
+    "path": "main.js",
+    "sha256": "7884d6a382c220621a8feceafd98693e3fbd6d4f13a0c564f04860aabb0a23e9"
+  },
+  "permissions": {
+    "scopes": [
+      "network",
+      "player.events",
+      "player.card"
+    ],
+    "network": {
+      "domains": [
+        "api.animethemes.moe",
+        "music.youtube.com",
+        "open.spotify.com",
+        "music.apple.com",
+        "www.youtube.com",
+        "www.deezer.com",
+        "music.amazon.com"
+      ],
+      "reason": "Looks the song up on AnimeThemes: it sends the show's AniList ID, and nothing else. The music services are only the search pages a click opens in your browser; this plugin never connects to them."
+    }
+  },
+  "settings": [
+    {
+      "id": "platform",
+      "type": "select",
+      "label": "Search on",
+      "description": "Where a click on the card searches for the song.",
+      "default": "youtube-music",
+      "options": [
+        {
+          "value": "youtube-music",
+          "label": "YouTube Music"
+        },
+        {
+          "value": "spotify",
+          "label": "Spotify"
+        },
+        {
+          "value": "apple-music",
+          "label": "Apple Music"
+        },
+        {
+          "value": "youtube",
+          "label": "YouTube"
+        },
+        {
+          "value": "deezer",
+          "label": "Deezer"
+        },
+        {
+          "value": "amazon-music",
+          "label": "Amazon Music"
+        }
+      ]
+    }
+  ],
+  "card": {
+    "setting": "platform",
+    "search": {
+      "youtube-music": "https://music.youtube.com/search?q={q}",
+      "spotify": "https://open.spotify.com/search/{q}",
+      "apple-music": "https://music.apple.com/us/search?term={q}",
+      "youtube": "https://www.youtube.com/results?search_query={q}",
+      "deezer": "https://www.deezer.com/search/{q}",
+      "amazon-music": "https://music.amazon.com/search/{q}"
+    }
+  }
+}
