@@ -111,7 +111,7 @@ image is the playing title's cover.
 
 A plugin that knows the song in the opening or the ending can name it in a card over the video. The
 plugin sends text; izumi draws the card, decides when it shows, and is the only one that opens a page
-from it.
+from it. [Song card](../official/song-card/) is a complete example.
 
 ```json
 "permissions": {
