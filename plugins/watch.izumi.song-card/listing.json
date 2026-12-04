@@ -1,0 +1,7 @@
+{
+  "id": "watch.izumi.song-card",
+  "repo": "nickEatsBread/izumi-plugins",
+  "branch": "main",
+  "plugin": "official/song-card/plugin.json",
+  "commit": "750c78b928fa481f7abff9274d778af1da260398"
+}
