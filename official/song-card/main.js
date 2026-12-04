@@ -2,9 +2,9 @@
 // draws the card and opens the search page itself, on the music service the viewer picked in the
 // plugin's settings (Plugin API 3, izumi.ui.setCard). The plugin sends text, and nothing else.
 //
-// The songs come from AnimeThemes (api.animethemes.moe), asked by the show's AniList ID and nothing
-// else. Each theme there lists the episodes it plays over, so the song of this episode is the one
-// whose range covers it; the latest such theme wins, as a later opening takes over from an earlier
+// The songs come from AnimeThemes (rs.animethemes.moe/graphql), asked by the show's AniList ID and
+// nothing else. Each theme there lists the episodes it plays over, so the song of this episode is the
+// one whose range covers it; the latest such theme wins, as a later opening takes over from an earlier
 // one. An entry with no episodes plays over the whole series.
 //
 // Nothing tells a plugin when the playhead moves, and the openings and endings (the skip windows)
@@ -12,17 +12,30 @@
 // looks the songs up once per show and episode, and sends both cards. izumi shows each one only
 // while its opening or ending plays and the controls are up.
 
-const API = 'https://api.animethemes.moe/anime/'
+const API = 'https://rs.animethemes.moe/graphql'
 const WEEK = 7 * 24 * 60 * 60 * 1000
 const DAY = 24 * 60 * 60 * 1000
 const RETRY = 5 * 60 * 1000
 export const POLL_MS = 2000
 
-/** The query, the one izumi's own client makes, with each theme's song and artists included. */
-export const lookupUrl = (anilistId) => `${API}?fields[anime]=id&filter[has]=resources&filter[external_id]=${anilistId}&filter[site]=AniList`
-  // filter[has]=resources is load-bearing: without it the API ignores the external_id and site
-  // filters, and answers with the first page of the whole database.
-  + '&include=animethemes.animethemeentries,animethemes.song.artists'
+/** The one question the plugin asks: the themes of the show with this AniList ID, each with its
+ *  song, who performs it, and the episodes it plays over. */
+const QUERY = `query SongCard($id: Int!) {
+  filterAnimeByExternalSite(site: ANILIST, id: $id) {
+    themes {
+      type
+      sequence
+      song { title { romaji native } staff { role as artist { name { main native } } } }
+      entries { episodes }
+    }
+  }
+}`
+
+/** The request the plugin makes: the endpoint, and the question posted to it as JSON. The endpoint
+ *  takes a JSON content type, and reports a question it could not answer with an errors block. */
+export function lookupRequest(anilistId) {
+  return { url: API, init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: QUERY, variables: { id: anilistId } }) } }
+}
 
 const list = (value) => (Array.isArray(value) ? value : [])
 const clean = (text, max) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
@@ -46,20 +59,24 @@ export function covers(text, episode) {
   return false
 }
 
-/** What the cards need from an answer: for each theme, its song and the episodes it plays over. */
+/** What the cards need from an answer: for each theme, its song and the episodes it plays over. The
+ *  answer is the database's: the shows that carry the ID, each with their themes. A theme's second
+ *  line is who performs its song; a song credited only to its writers and arrangers has none. */
 export function themesOf(answer) {
   const themes = []
-  for (const anime of list(answer?.anime)) {
-    for (const theme of list(anime?.animethemes)) {
-      const song = theme?.song ?? theme?.animethemesong
-      const title = clean(song?.title, 120)
+  for (const anime of list(answer?.data?.filterAnimeByExternalSite)) {
+    for (const theme of list(anime?.themes)) {
+      const song = theme?.song
+      const title = clean(song?.title?.romaji || song?.title?.native, 120)
       if (!title || (theme.type !== 'OP' && theme.type !== 'ED')) continue
+      const performers = list(song?.staff).filter((person) => person?.role === 'Performance')
       themes.push({
         type: theme.type,
         sequence: Number(theme.sequence) || 1,
         title,
-        artists: list(song?.artists).map((artist) => clean(artist?.name, 60)).filter(Boolean).slice(0, 5),
-        entries: list(theme?.animethemeentries).map((entry) => (typeof entry?.episodes === 'string' ? entry.episodes.trim() : '')),
+        // Credited "as" a name for this song, otherwise under their own.
+        artists: [...new Set(performers.map((person) => clean(person.as, 60) || clean(person.artist?.name?.main, 60) || clean(person.artist?.name?.native, 60)))].filter(Boolean).slice(0, 5),
+        entries: list(theme?.entries).map((entry) => (typeof entry?.episodes === 'string' ? entry.episodes.trim() : '')),
       })
     }
   }
@@ -99,8 +116,8 @@ export function cardsFor(themes, episode) {
 
 /** The cards for a show and episode, and when to ask again if there are none. A show the database
  *  knows is kept for a week and one it has nothing for is asked again after a day; a lookup that
- *  failed (the database is down, or refused) is tried again in five minutes, so an outage costs no
- *  more than that. */
+ *  failed (the database is down, or could not answer) is tried again in five minutes, so an outage
+ *  costs no more than that. */
 async function songs(api, id, episode, now) {
   const key = `themes:${id}`
   let saved
@@ -109,9 +126,12 @@ async function songs(api, id, episode, now) {
   let themes = null
   let retryAt = now() + DAY
   try {
-    const response = await api.fetch(lookupUrl(id))
+    const { url, init } = lookupRequest(id)
+    const response = await api.fetch(url, init)
     if (!response.ok) throw new Error(`AnimeThemes answered ${response.status}`)
-    themes = themesOf(await response.json())
+    const answer = await response.json()
+    if (!answer?.data || answer.errors?.length) throw new Error(`AnimeThemes could not answer: ${clean(answer?.errors?.[0]?.message, 120) || 'nothing came back'}`)
+    themes = themesOf(answer)
     if (themes.length) retryAt = now() + WEEK
     else themes = null
   } catch (error) {
