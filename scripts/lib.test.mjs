@@ -237,7 +237,7 @@ test('a plugin izumi would not run is refused', async () => {
   assert.match(await pluginError({ manifest: { main: { path: 'main.js', sha256: 'f'.repeat(64) } } }), /main.js does not match main.sha256/)
   assert.match(await pluginError({ manifest: { permissions: { scopes: ['library.write'] } } }), /unknown plugin permission "library.write"/)
   assert.match(await pluginError({ manifest: { permissions: { scopes: ['network'] } } }), /needs permissions.network/)
-  assert.match(await pluginError({ manifest: { pluginApi: 4 } }), /pluginApi from 1 to 3/)
+  assert.match(await pluginError({ manifest: { pluginApi: 5 } }), /pluginApi from 1 to 4/)
   assert.match(await pluginError({ manifest: { permissions: { scopes: ['network', 'signin'], network: { domains: [], fromSetting: 'endpoint', reason: 'x' } }, settings: [{ id: 'endpoint', type: 'url', label: 'Address' }] } }), /"signin" permission needs network domains/)
   assert.match(await pluginError({ manifest: { settings: [{ id: 'key', type: 'secret', label: 'Key', links: [{ label: 'Keys', url: 'http://example.com/' }] }] } }), /links must be https/)
   assert.match(await pluginError({ manifest: { id: 'other.plugin' } }), /has the id "other.plugin", the listing "example.plugin"/)
@@ -264,6 +264,15 @@ test('a player card (Plugin API 3) is accepted; what the user approves is still 
   assert.equal(JSON.parse(files['store.json']).entries[0].pluginApi, 3)
   // The permission alone is fine: the plugin may send cards that only say what is playing.
   assert.equal(await cardRefused({ pluginApi: 3, permissions: { scopes: ['player.card'] } }), '')
+})
+
+test('asking the AI model the user set up (Plugin API 4) is accepted with the ai permission alone, and the user approves that scope', async () => {
+  const { io } = pluginFixture({ manifest: { pluginApi: 4, permissions: { scopes: ['player.events', 'player.panel', 'ai'] }, panel: { label: 'Example', placeholder: 'Ask…' } } })
+  const { errors, grants, files } = await buildStore({ sources: [], plugins: [runtime()], packs: [] }, io)
+  assert.deepEqual(errors, [])
+  // No key and no address of its own: izumi holds those, so the grant has no domains.
+  assert.equal(grants['example.plugin'], JSON.stringify({ scopes: ['ai', 'player.events', 'player.panel'], domains: [], fromSetting: null }))
+  assert.equal(JSON.parse(files['store.json']).entries[0].pluginApi, 4)
 })
 
 test('a card izumi would refuse is refused: its permission, the setting it names, and where a click may go', async () => {

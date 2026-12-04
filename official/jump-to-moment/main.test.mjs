@@ -2,17 +2,22 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { checkPluginManifest, sha256 } from '../../scripts/lib.mjs'
-import plugin, {
-  INSTRUCTIONS, buildRequest, chatgptAuthorizeUrl, checkIdToken, openrouterAuthorizeUrl, parseMatches, pickLines, pkceChallenge,
-  randomToken, readCallback, readResponsesStream, replyText,
-} from './main.js'
+import plugin, { INSTRUCTIONS, parseMatches, pickLines } from './main.js'
 
 const read = (name) => readFileSync(new URL(name, import.meta.url))
+const WHERE = 'Settings → Playback → AI model'
 
 test('plugin.json is one izumi runs, and pins main.js', () => {
   const manifest = checkPluginManifest(JSON.parse(read('plugin.json').toString('utf8')))
   assert.equal(manifest.id, 'watch.izumi.jump-to-moment')
   assert.equal(sha256(read(manifest.main.path)), manifest.main.sha256, 'run node scripts/pin-main.mjs official/jump-to-moment')
+})
+
+test('it asks only the model set up in izumi: no network, no sign-in, one setting', () => {
+  const manifest = JSON.parse(read('plugin.json').toString('utf8'))
+  assert.deepEqual([...manifest.permissions.scopes].sort(), ['ai', 'player.control', 'player.events', 'player.panel', 'player.subtitles'])
+  assert.equal(manifest.permissions.network, undefined)
+  assert.deepEqual(manifest.settings.map((setting) => setting.id), ['watchedOnly'])
 })
 
 const cues = Array.from({ length: 60 }, (_, i) => ({ start: i * 10, end: i * 10 + 5, text: i === 30 ? 'This soup tastes incredible!' : `line ${i}` }))
@@ -28,124 +33,28 @@ test('reads line numbers out of a reply and drops anything else', () => {
   assert.deepEqual(parseMatches('{"matches": []}'), [])
 })
 
-test('PKCE: S256 challenge matches RFC 7636 appendix B, and verifiers are fresh 43-character values', async () => {
-  assert.equal(await pkceChallenge('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'), 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM')
-  const a = randomToken(), b = randomToken()
-  assert.match(a, /^[A-Za-z0-9_-]{43}$/)
-  assert.notEqual(a, b)
-})
-
-test('Sign in with ChatGPT: registers first, then signs in again under the issued client id', () => {
-  const common = { hostId: 'urn:uuid:1', redirectUri: 'http://127.0.0.1:50123/auth/callback', state: 's', nonce: 'n', challenge: 'c' }
-  const first = new URL(chatgptAuthorizeUrl(common))
-  assert.equal(first.origin + first.pathname, 'https://auth.openai.com/api/accounts/authorize')
-  assert.deepEqual(Object.fromEntries(first.searchParams), {
-    client_id: 'dynamic_agent_client', agent_name_hint: 'izumi', ext_agent_host_id: 'urn:uuid:1', response_type: 'code',
-    redirect_uri: 'http://127.0.0.1:50123/auth/callback', scope: 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct',
-    resource: 'https://api.openai.com/v1', state: 's', nonce: 'n', code_challenge_method: 'S256', code_challenge: 'c',
-  })
-  const again = new URL(chatgptAuthorizeUrl({ ...common, clientId: 'oaiapp_123', idTokenHint: 'old.id.token' })).searchParams
-  assert.equal(again.get('client_id'), 'oaiapp_123')
-  assert.equal(again.get('agent_name_hint'), null)
-  assert.equal(again.get('id_token_hint'), 'old.id.token')
-})
-
-test('OpenRouter: PKCE authorize URL with a localhost callback', () => {
-  const url = new URL(openrouterAuthorizeUrl({ redirectUri: 'http://localhost:50123/callback', state: 's', challenge: 'c' }))
-  assert.equal(url.origin + url.pathname, 'https://openrouter.ai/auth')
-  assert.equal(url.searchParams.get('callback_url'), 'http://localhost:50123/callback')
-  assert.equal(url.searchParams.get('code_challenge_method'), 'S256')
-  assert.equal(url.searchParams.get('code_challenge'), 'c')
-  assert.equal(url.searchParams.get('state'), 's')
-})
-
-test('a sign-in redirect counts only for this attempt', () => {
-  assert.equal(readCallback({ code: 'abc', state: 's' }, 's'), 'abc')
-  assert.throws(() => readCallback({ code: 'abc', state: 'other' }, 's'), /isn't for this sign-in/)
-  assert.throws(() => readCallback({ code: 'abc' }, 's'), /isn't for this sign-in/)
-  assert.throws(() => readCallback({ error: 'access_denied', state: 's' }, 's'), /cancelled/)
-  assert.throws(() => readCallback({ state: 's' }, 's'), /no code/)
-})
-
-const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
-const jwt = (claims) => `${b64({ alg: 'RS256' })}.${b64(claims)}.sig`
-
-test('the ID token must be from OpenAI, for this client and this attempt, and unexpired', () => {
-  const claims = { iss: 'https://auth.openai.com', aud: ['oaiapp_1'], nonce: 'n', exp: 2_000_000_000, email: 'a@example.com' }
-  assert.equal(checkIdToken(jwt(claims), { clientId: 'oaiapp_1', nonce: 'n' }).email, 'a@example.com')
-  for (const bad of [{ iss: 'https://evil.test' }, { aud: 'oaiapp_2' }, { nonce: 'x' }, { exp: 1 }]) {
-    assert.throws(() => checkIdToken(jwt({ ...claims, ...bad }), { clientId: 'oaiapp_1', nonce: 'n' }), /didn't match/)
-  }
-  assert.throws(() => checkIdToken('garbage', { clientId: 'oaiapp_1', nonce: 'n' }), /didn't match/)
-})
-
-test('the Responses request: store false, stream true, no temperature, instructions instead of a system message', () => {
-  const request = buildRequest({ kind: 'chatgpt', model: 'gpt-x' }, 'Moment: "the soup"', 'token-1')
-  assert.equal(request.url, 'https://api.openai.com/v1/responses')
-  assert.equal(request.headers.Authorization, 'Bearer token-1')
-  assert.deepEqual(request.body, { model: 'gpt-x', instructions: INSTRUCTIONS, input: [{ role: 'user', content: 'Moment: "the soup"' }], store: false, stream: true })
-  assert.equal(buildRequest({ kind: 'openai', key: 'sk-1', model: 'gpt-x' }, 'q').headers.Authorization, 'Bearer sk-1')
-})
-
-test('the other APIs: Anthropic Messages, and chat completions for OpenRouter, Google and an address', () => {
-  const claude = buildRequest({ kind: 'anthropic', key: 'k', model: 'claude-x' }, 'q')
-  assert.equal(claude.url, 'https://api.anthropic.com/v1/messages')
-  assert.deepEqual(claude.headers, { 'Content-Type': 'application/json', 'x-api-key': 'k', 'anthropic-version': '2023-06-01' })
-  assert.deepEqual(claude.body, { model: 'claude-x', max_tokens: 1024, system: INSTRUCTIONS, messages: [{ role: 'user', content: 'q' }] })
-  assert.equal(buildRequest({ kind: 'openrouter', key: 'k', model: 'm' }, 'q').url, 'https://openrouter.ai/api/v1/chat/completions')
-  assert.equal(buildRequest({ kind: 'openrouter', key: 'k', model: 'm' }, 'q').body.max_tokens, 2048, 'OpenRouter holds credit for max_tokens')
-  assert.equal(buildRequest({ kind: 'google', key: 'k', model: 'm' }, 'q').url, 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions')
-  const local = buildRequest({ kind: 'custom', endpoint: 'http://localhost:11434/v1/', key: '', model: 'm' }, 'q')
-  assert.equal(local.url, 'http://localhost:11434/v1/chat/completions')
-  assert.equal(local.headers.Authorization, undefined)
-  assert.equal(local.body.messages[0].role, 'system')
-})
-
-const sse = (...events) => events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
-
-test('reads a streamed Responses answer only once it completed', () => {
-  assert.equal(readResponsesStream(sse(
-    { type: 'response.created', response: {} },
-    { type: 'response.output_text.delta', delta: '{"matches":' },
-    { type: 'response.output_text.delta', delta: '[{"line":31}]}' },
-    { type: 'response.completed', response: { output: [] } },
-  )), '{"matches":[{"line":31}]}')
-  assert.equal(readResponsesStream(sse({ type: 'response.completed', response: { output: [{ content: [{ type: 'output_text', text: 'hi' }] }] } })), 'hi')
-  assert.throws(() => readResponsesStream(sse({ type: 'response.output_text.delta', delta: '{"ma' })), /cut off/)
-  assert.throws(() => readResponsesStream(sse({ type: 'response.failed', response: { error: { code: 'subscription_sharing_usage_limit_exceeded', message: 'limit' } } })),
-    (error) => error.code === 'subscription_sharing_usage_limit_exceeded')
-  assert.equal(replyText('anthropic', JSON.stringify({ content: [{ type: 'text', text: '{"matches":[]}' }] })), '{"matches":[]}')
-  assert.equal(replyText('openrouter', JSON.stringify({ choices: [{ message: { content: 'x' } }] })), 'x')
-})
-
-test('signs in with ChatGPT through the browser, then asks with the plan', async () => {
-  const secrets = new Map(), storage = new Map(), handlers = {}, requests = []
-  let account, panel, opened, seekTo
-  const reply = (status, body) => ({ status, ok: status < 300, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)), json: async () => body })
+/** The izumi a plugin sees, with only what this one is allowed: any other call throws. */
+function standIn({ settings = {}, secrets = new Map(), storage = new Map(), model, ask, position = 0 } = {}) {
+  const handlers = {}, calls = []
+  let panel, account, seekTo
   const api = {
-    settings: { get: async () => ({ service: 'custom', ...Object.fromEntries(secrets) }) },
-    storage: { get: async (k) => storage.get(k) ?? null, set: async (k, v) => { storage.set(k, v) }, delete: async (k) => { storage.delete(k) } },
-    secrets: { get: async (k) => secrets.get(k) ?? null, set: async (k, v) => { secrets.set(k, v) }, delete: async (k) => { secrets.delete(k) } },
-    signin: {
-      listen: async (path) => { assert.equal(path, '/auth/callback'); return { port: 50123 } },
-      open: async (url) => { opened = new URL(url) },
-      wait: async () => ({ code: 'code-1', state: opened.searchParams.get('state'), client_id: 'oaiapp_9', scope: 'openid chatgpt.tokens.use.direct' }),
-      cancel: async () => {},
+    settings: { get: async () => settings },
+    storage: {
+      get: async (k) => storage.get(k) ?? null,
+      set: async (k, v) => { storage.set(k, v) },
+      delete: async (k) => { storage.delete(k) },
     },
-    fetch: async (url, init = {}) => {
-      requests.push({ url, ...init })
-      if (url === 'https://auth.openai.com/api/accounts/oauth/token') {
-        const id = jwt({ iss: 'https://auth.openai.com', aud: 'oaiapp_9', nonce: opened.searchParams.get('nonce'), exp: Date.now() / 1000 + 3600, email: 'viewer@example.com' })
-        return reply(200, { access_token: 'at-1', refresh_token: 'rt-1', id_token: id, expires_in: 3600, scope: 'openid chatgpt.tokens.use.direct' })
-      }
-      if (url === 'https://api.openai.com/v1/models') return reply(200, { models: [{ slug: 'hidden', visibility: 'hide' }, { slug: 'gpt-listed', visibility: 'list' }] })
-      if (url === 'https://api.openai.com/v1/responses') {
-        return reply(200, sse({ type: 'response.output_text.delta', delta: '{"matches":[{"line":31,"reason":"soup"}]}' }, { type: 'response.completed', response: {} }))
-      }
-      throw new Error(`unexpected fetch ${url}`)
+    secrets: {
+      get: async (k) => secrets.get(k) ?? null,
+      set: async (k, v) => { secrets.set(k, v) },
+      delete: async (k) => { secrets.delete(k) },
+    },
+    ai: {
+      model: async () => { calls.push('model'); return model },
+      ask: async (question) => { calls.push(question); return ask(question) },
     },
     player: {
-      status: async () => ({ open: true, title: 'Show', episode: 3, anilistId: 1, position: 0 }),
+      status: async () => ({ open: true, title: 'Show', episode: 3, anilistId: 1, position }),
       subtitles: async () => ({ available: true, track: { id: 2, lang: 'en' }, cues }),
       seek: async (s) => { seekTo = s },
     },
@@ -153,100 +62,120 @@ test('signs in with ChatGPT through the browser, then asks with the plan', async
     log: () => {},
     on: (name, handler) => { handlers[name] = handler },
   }
-  await plugin.activate(api)
-  assert.deepEqual(account.buttons.map((b) => b.label), ['Continue with ChatGPT', 'Sign in with OpenRouter'])
+  return { api, handlers, calls, secrets, storage, panel: () => panel, account: () => account, seekTo: () => seekTo }
+}
 
-  // Not signed in and no key or address: the panel offers the sign-ins.
-  await handlers.prompt({ text: 'the soup' })
-  assert.deepEqual(panel.turns.at(-1).steps.at(-1).cards.map((c) => c.id), ['signin:chatgpt', 'signin:openrouter'])
+const MODEL = { provider: 'Example Models', model: 'example-large' }
 
-  await handlers.select({ id: 'signin:chatgpt' })
-  assert.equal(opened.searchParams.get('client_id'), 'dynamic_agent_client')
-  assert.equal(opened.searchParams.get('redirect_uri'), 'http://127.0.0.1:50123/auth/callback')
-  const exchange = new URLSearchParams(requests.find((r) => r.url.endsWith('/oauth/token')).body)
-  assert.equal(exchange.get('grant_type'), 'authorization_code')
-  assert.equal(exchange.get('client_id'), 'oaiapp_9')
-  assert.equal(exchange.get('redirect_uri'), 'http://127.0.0.1:50123/auth/callback')
-  assert.equal(await pkceChallenge(exchange.get('code_verifier')), opened.searchParams.get('code_challenge'))
-  assert.equal(storage.get('chatgptClientId'), 'oaiapp_9')
-  assert.equal(JSON.parse(secrets.get('account')).refreshToken, 'rt-1')
-  assert.match(account.text, /using your ChatGPT plan/)
+test('a question goes to the AI model set up in izumi, and nowhere else', async () => {
+  const izumi = standIn({ model: MODEL, ask: async () => '{"matches":[{"line":31,"reason":"soup"}]}' })
+  await plugin.activate(izumi.api)
+  assert.equal(izumi.account().text, `Asks Example Models (example-large), the AI model set up in izumi (${WHERE}).`)
+  assert.equal(izumi.account().buttons, undefined, 'nothing to do in this block: the key is izumi\'s')
 
-  // The question is asked again with the plan, and the player seeks to line 31.
-  const asked = JSON.parse(requests.find((r) => r.url.endsWith('/responses')).body)
-  assert.equal(asked.model, 'gpt-listed')
-  assert.equal(seekTo, 300 - 2)
-  // The sign-in turn makes way for the answered one.
-  assert.deepEqual(panel.turns.map((turn) => turn.question), ['the soup'])
-  assert.match(panel.turns.at(-1).steps.at(-1).label, /Using ChatGPT plan/)
+  await izumi.handlers.prompt({ text: 'the soup' })
+  assert.equal(izumi.calls.filter((call) => typeof call === 'object').length, 1, 'asked once')
+  const question = izumi.calls.find((call) => typeof call === 'object')
+  assert.equal(question.system, INSTRUCTIONS)
+  assert.equal(question.maxTokens, undefined, 'a few lines of JSON need no cap of their own')
+  assert.match(question.prompt, /^Series: Show, episode 3\.\nMoment: "the soup"\n\nLines:\n26\|4:10 line 25/)
+  // The player seeks to line 31, a little before it.
+  assert.equal(izumi.seekTo(), 300 - 2)
+  const steps = izumi.panel().turns.at(-1).steps
+  assert.match(steps.at(-1).label, /Asking Example Models$/)
+  assert.deepEqual(steps.at(-1).cards, [{ id: '31', title: 'At 5:00', quote: 'This soup tastes incredible!' }])
 
-  // Signing out revokes the refresh token and keeps the issued client id.
-  requests.length = 0
-  api.fetch = async (url, init = {}) => {
-    requests.push({ url, ...init })
-    return url.endsWith('openid-configuration') ? reply(200, { revocation_endpoint: 'https://auth.openai.com/oauth/revoke' }) : reply(200, '')
-  }
-  await handlers.account({ id: 'signout' })
-  assert.equal(new URLSearchParams(requests.at(-1).body).get('token'), 'rt-1')
-  assert.equal(secrets.has('account'), false)
-  assert.equal(storage.get('chatgptClientId'), 'oaiapp_9')
-  assert.equal(account.buttons[0].label, 'Continue with ChatGPT')
+  // A match card seeks to its line, and the answer is kept: the model is not asked again.
+  await izumi.handlers.select({ id: '31' })
+  assert.equal(izumi.seekTo(), 300 - 2)
+  await izumi.handlers.prompt({ text: 'the soup' })
+  assert.equal(izumi.calls.filter((call) => typeof call === 'object').length, 1)
 })
 
-test('after invalid_grant on a new registration, authorizes again once under the issued client id', async () => {
-  const secrets = new Map(), storage = new Map(), handlers = {}, opened = []
-  let exchanges = 0
-  const reply = (status, body) => ({ status, ok: status < 300, text: async () => JSON.stringify(body), json: async () => body })
-  await plugin.activate({
-    settings: { get: async () => ({}) },
-    storage: { get: async (k) => storage.get(k) ?? null, set: async (k, v) => { storage.set(k, v) }, delete: async (k) => { storage.delete(k) } },
-    secrets: { get: async (k) => secrets.get(k) ?? null, set: async (k, v) => { secrets.set(k, v) }, delete: async (k) => { secrets.delete(k) } },
-    signin: {
-      listen: async () => ({ port: 50200 + opened.length }),
-      open: async (url) => { opened.push(new URL(url)) },
-      // A reauthorization callback may leave out client_id.
-      wait: async () => ({ code: `code-${opened.length}`, state: opened.at(-1).searchParams.get('state'), ...(opened.length === 1 ? { client_id: 'oaiapp_7' } : {}) }),
-      cancel: async () => {},
-    },
-    fetch: async (url, init) => {
-      exchanges++
-      if (exchanges === 1) return reply(400, { error: 'invalid_grant' })
-      const fields = new URLSearchParams(init.body)
-      assert.equal(fields.get('client_id'), 'oaiapp_7')
-      assert.equal(fields.get('code'), 'code-2')
-      const id = jwt({ iss: 'https://auth.openai.com', aud: 'oaiapp_7', nonce: opened[1].searchParams.get('nonce'), exp: Date.now() / 1000 + 3600 })
-      return reply(200, { access_token: 'at', refresh_token: 'rt', id_token: id, expires_in: 3600, scope: 'chatgpt.tokens.use.direct' })
-    },
-    player: {}, ui: { setPanel: async () => {}, setAccount: async () => {}, notice: async () => {} }, log: () => {},
-    on: (name, handler) => { handlers[name] = handler },
-  })
-  await handlers.account({ id: 'chatgpt' })
-  assert.equal(opened.length, 2)
-  assert.equal(opened[0].searchParams.get('client_id'), 'dynamic_agent_client')
-  assert.equal(opened[1].searchParams.get('client_id'), 'oaiapp_7')
-  assert.equal(opened[1].searchParams.get('agent_name_hint'), null)
-  assert.equal(JSON.parse(secrets.get('account')).refreshToken, 'rt')
+test('a model left to its server is asked all the same, and named by its provider', async () => {
+  const izumi = standIn({ model: { provider: 'Local server', model: '' }, ask: async () => '{"matches":[]}' })
+  await plugin.activate(izumi.api)
+  assert.equal(izumi.account().text, `Asks Local server, the AI model set up in izumi (${WHERE}).`)
+  await izumi.handlers.prompt({ text: 'the quiet bit' })
+  assert.equal(izumi.panel().turns.at(-1).steps.at(-1).label, 'Could not match the scene · Asking Local server')
+  assert.match(izumi.panel().turns.at(-1).text, /^No match in this episode's dialogue\./)
 })
 
-test('a plan that cannot be shared ends with a pointer to OpenRouter or a key, not "try again"', async () => {
-  const storage = new Map([['chatgptClientId', 'oaiapp_7']]), handlers = {}, opened = []
-  let account
-  await plugin.activate({
-    settings: { get: async () => ({}) },
-    storage: { get: async (k) => storage.get(k) ?? null, set: async (k, v) => { storage.set(k, v) }, delete: async () => {} },
-    secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
-    signin: {
-      listen: async () => ({ port: 50300 }),
-      open: async (url) => { opened.push(new URL(url)) },
-      wait: async () => ({ code: 'c', state: opened.at(-1).searchParams.get('state') }),
-      cancel: async () => {},
-    },
-    fetch: async () => ({ status: 400, ok: false, json: async () => ({ error: 'invalid_grant' }) }),
-    player: {}, ui: { setPanel: async () => {}, setAccount: async (s) => { account = s }, notice: async () => {} }, log: () => {},
-    on: (name, handler) => { handlers[name] = handler },
-  })
-  await handlers.account({ id: 'chatgpt' })
-  assert.equal(opened.length, 2)
-  assert.match(account.text, /invalid_grant.*required permission is unavailable.*OpenRouter or use an API key/)
-  assert.equal(account.buttons[0].label, 'Continue with ChatGPT')
+test('with only what was watched on, nothing ahead is sent', async () => {
+  const izumi = standIn({ settings: { watchedOnly: true }, model: MODEL, position: 305, ask: async () => '{"matches":[]}' })
+  await plugin.activate(izumi.api)
+  await izumi.handlers.prompt({ text: 'the soup' })
+  const prompt = izumi.calls.find((call) => typeof call === 'object').prompt
+  assert.match(prompt, /\|4:10 line 25/)
+  assert.doesNotMatch(prompt, /line 3[1-9]|line 4/, 'lines after where the viewer is')
+})
+
+test('no model set up in izumi: nothing is asked, and where to set one up is said', async () => {
+  const izumi = standIn({ model: null, ask: async () => { throw new Error('nothing to ask') } })
+  await plugin.activate(izumi.api)
+  assert.equal(izumi.account().text, `No AI model is set up in izumi. Set one up under ${WHERE}, then ask again.`)
+  await izumi.handlers.prompt({ text: 'the soup' })
+  assert.equal(izumi.calls.includes('model'), true)
+  assert.equal(izumi.calls.some((call) => typeof call === 'object'), false, 'nothing was asked')
+  const turn = izumi.panel().turns.at(-1)
+  assert.equal(turn.text, `No AI model is set up in izumi. Set one up under ${WHERE}, then ask again.`)
+  assert.deepEqual(turn.steps.map((step) => step.state), ['completed'])
+})
+
+test("a failure of izumi's model is said with its name, and with where to change what can be changed", async () => {
+  let failure
+  const izumi = standIn({ model: MODEL, ask: async () => { throw failure } })
+  await plugin.activate(izumi.api)
+  const said = async (message) => { failure = new Error(message); await izumi.handlers.prompt({ text: `the soup ${message.length}` }); return izumi.panel().turns.at(-1).text }
+  assert.equal(await said('auth: the AI service did not accept the key'), `Example Models did not accept the key. Check the key under ${WHERE}.`)
+  assert.equal(await said('endpoint: no AI service answers at the address set up, or it does not know the model'), `No AI service answers at the address set up, or it does not know the model. Check the address and the model under ${WHERE}.`)
+  assert.equal(await said('network: the AI service could not be reached'), 'Example Models could not be reached.')
+  assert.equal(await said("quota: the AI account's quota is used up"), "The AI account's quota is used up.")
+  assert.equal(await said('rate: the AI service asked to slow down; ask again in 5 seconds'), 'Example Models asked to slow down; ask again in 5 seconds.')
+  // The other reason izumi gives for slowing down is this plugin's own allowance of questions a minute.
+  assert.equal(await said('rate: the AI service asked to slow down, or this plugin has used up its questions for this minute'), 'Example Models asked to slow down, or this plugin has used up its questions for this minute. Try again in a moment.')
+  assert.equal(await said('network: the AI service took too long to answer'), 'Example Models took too long to answer.')
+  assert.equal(await said('response: the AI service sent something izumi could not read'), 'Example Models sent something izumi could not read.')
+  // The model was unset while the plugin was open.
+  izumi.api.ai.model = async () => null
+  assert.equal(await said('unset: no AI model is set up; the viewer adds one under Settings, in Playback'), `No AI model is set up in izumi. Set one up under ${WHERE}, then ask again.`)
+})
+
+test('the block above the settings follows a change of model', async () => {
+  let model = MODEL
+  const izumi = standIn({ ask: async () => '{"matches":[]}' })
+  izumi.api.ai.model = async () => model
+  await plugin.activate(izumi.api)
+  model = { provider: 'Other Models', model: 'other-small' }
+  await izumi.handlers.prompt({ text: 'the quiet bit' })
+  assert.match(izumi.account().text, /^Asks Other Models \(other-small\)/)
+})
+
+test('a sign-in or key kept by an earlier version is removed, and the viewer is told once', async () => {
+  const secrets = new Map([['account', JSON.stringify({ provider: 'chatgpt', refreshToken: 'rt-1' })], ['apiKey', 'sk-own']])
+  const izumi = standIn({ secrets, model: MODEL, ask: async () => '{"matches":[]}' })
+  await plugin.activate(izumi.api)
+  assert.equal(secrets.size, 0)
+  assert.equal(izumi.account().text, `An earlier version was signed in to ChatGPT here. This version asks only the AI model set up in izumi, and the sign-in is forgotten here. It can be removed in that account's settings. Asks Example Models (example-large), the AI model set up in izumi (${WHERE}).`)
+  // Asked once: the next time the plugin starts, with nothing left of the sign-in, there is no note.
+  // A fresh copy of the module, as a start is: the one imported here keeps what it has said.
+  const fresh = (await import(`./main.js?start=${Date.now()}`)).default
+  const again = standIn({ secrets, model: MODEL })
+  await fresh.activate(again.api)
+  assert.equal(again.account().text, `Asks Example Models (example-large), the AI model set up in izumi (${WHERE}).`)
+})
+
+test('stop marks the running step, and a late answer changes nothing', async () => {
+  let answer
+  const izumi = standIn({ model: MODEL, ask: () => new Promise((done) => { answer = done }) })
+  await plugin.activate(izumi.api)
+  const asking = izumi.handlers.prompt({ text: 'the soup' })
+  void asking
+  while (!answer) await new Promise((done) => setTimeout(done, 5))
+  await izumi.handlers.stop()
+  assert.equal(izumi.panel().turns.at(-1).steps.at(-1).label, 'Stopped before this step completed')
+  answer('{"matches":[{"line":31}]}')
+  await new Promise((done) => setTimeout(done, 30))
+  assert.equal(izumi.seekTo(), undefined, 'a stopped search does not seek')
+  assert.equal(izumi.storage.size, 0, 'nor keep an answer')
 })

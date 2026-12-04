@@ -52,7 +52,7 @@ Sources (what finds titles and streams) are not plugins: see [building a source]
 | `settings` | Up to 40. `type` is `text`, `secret`, `toggle`, `select` (with `options`), `number` or `url`. A secret can't have a `default`. `links` (up to 4 `{ label, url }`, https only) are pages izumi opens in the browser, such as where to get an API key. |
 | `panel` | A panel in the player, with its button label and prompt. Needs `player.panel`. |
 | `card` | A card over the opening or ending that plays. `setting`: the `select` setting whose value picks where a click searches. `search`: each of that setting's values and the https page it opens, with `{q}` once where the search text goes. Every page must be on one of your fixed `network.domains`. Needs `player.card`. |
-| `pluginApi` | `3` for the player card. `2` for the `signin` scope, secrets, the account block and setting links; izumi releases before them only run `1`. |
+| `pluginApi` | `4` for asking the AI model the user set up in izumi. `3` for the player card. `2` for the `signin` scope, secrets, the account block and setting links; izumi releases before them only run `1`. |
 
 `plugin.json` may be at most 64 KB, and the main file at most 2 MB.
 
@@ -66,6 +66,7 @@ Sources (what finds titles and streams) are not plugins: see [building a source]
 | `player.control` | `izumi.player.seek(seconds)`. |
 | `player.panel` | `izumi.ui.setPanel(state)`: a prompt, steps and result cards that izumi draws. |
 | `player.card` | `izumi.ui.setCard(state)`: a card over the opening or ending that plays, for a plugin that knows what the song is. |
+| `ai` | `izumi.ai.model()` and `izumi.ai.ask(...)`: ask the one AI model the user set up in izumi, on their key. The plugin never sees the key or the server's address. |
 | `signin` | Sign-in in the user's browser (OAuth with a loopback redirect). `izumi.signin.listen(path)` listens on a free port on this computer and returns `{ port }`; use `http://127.0.0.1:<port><path>` (or `localhost`) as the redirect URI. `izumi.signin.open(url)` opens the browser, only at an https address on your `network.domains`. `izumi.signin.wait()` returns the redirect's query parameters, or fails after 10 minutes or `izumi.signin.cancel()`. Check `state`, and use PKCE: izumi doesn't. Needs `network` with fixed domains. |
 
 Every plugin has its settings, 5 MB of storage and a log without asking.
@@ -99,6 +100,8 @@ export default {
 | `izumi.ui.notice(text)` | A short notice in the player. |
 | `izumi.ui.setAccount({ text, buttons })` | The account block at the top of the plugin's settings: a line of text and up to 4 buttons `{ id, label, primary }`. A click sends an `account` event. |
 | `izumi.ui.setCard(state)` | The card over the opening or ending (below). `null` clears yours. |
+| `izumi.ai.model()` | `{ provider, model }`, the AI model the user set up in izumi, or `null` (below). |
+| `izumi.ai.ask({ prompt, system?, maxTokens? })` | The model's answer to one question, as text (below). |
 | `izumi.log(...parts)` | A line in the plugin's log (its page under **Settings → Sources and store → Plugins**). |
 | `izumi.on(name, handler)` | Panel events: `prompt` (`{ text }`), `select` (`{ id }` of a card), `stop` and `reset`. Settings: `account` (`{ id }` of an account button). |
 
@@ -137,6 +140,30 @@ from it. [Song card](../official/song-card/) is a complete example.
 The card shows while the playhead is in that opening or ending and the controls are up. It never shows
 while an auto-skip takes the segment, over a menu or a plugin panel, on the small player or a floating
 one. An episode with no skip window gets no card, and one card shows at a time.
+
+## Asking the AI model set up in izumi (Plugin API 4)
+
+A plugin that needs a chat model asks the **one AI model the user set up** under **Settings →
+Playback → AI model**, whatever provider it is. The plugin brings no key and no server address of its
+own, and never sees either: it sends a question and gets the answer. [Jump to a moment](../official/jump-to-moment/)
+is a complete example.
+
+```json
+"permissions": { "scopes": ["player.events", "player.subtitles", "player.panel", "ai"] }
+```
+
+- **`ai`** is the permission. The install page says: "Ask the AI model you have set up a question, on
+  your key". Adding it in an update makes izumi ask the user again.
+- **`izumi.ai.model()`** answers `{ provider, model }`, the provider's name and the model's, or `null`
+  when the user has not set one up. `model` is empty when the server chooses its own.
+- **`izumi.ai.ask({ prompt, system?, maxTokens? })`** answers the model's text. `prompt` is required
+  and may be 120,000 characters, `system` 8,000, and `maxTokens` caps the answer at 8,192 of the
+  service's own tokens. Nothing streams and a question cannot be cancelled: one question, one answer,
+  within 30 seconds. Check what the model answers: izumi does not.
+- A plugin may ask 30 questions a minute. The next is refused until the minute has passed.
+- A failure rejects with an `Error` whose message starts with its kind, then a sentence:
+  `unset` (no model is set up), `auth`, `quota`, `rate`, `endpoint`, `network` or `response`. `rate`
+  says how long to wait when the service did. Show the sentence as it is, or act on the kind.
 
 ## Pinning the main file
 
