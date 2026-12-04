@@ -63,14 +63,14 @@
       "kind": "plugin",
       "id": "watch.izumi.jump-to-moment",
       "name": "Jump to a moment",
-      "version": "1.0.0",
+      "version": "2.0.0",
       "author": "Izumi",
-      "description": "Describe a scene and the player jumps to it. Uses the episode's subtitles and a chat model you choose, on your computer or with your own key.",
-      "pluginApi": 1,
-      "url": "https://raw.githubusercontent.com/nickEatsBread/izumi-plugins/f1752b8f24ef45e3345586f935ce87c0ec2a702b/official/jump-to-moment/plugin.json",
-      "sha256": "fa1123eadc3b7f70ac3f2059c069c82eb812966f36855980f9e33f92f225e262",
-      "bytes": 1770,
-      "homepage": "https://github.com/nickEatsBread/izumi-plugins/tree/f1752b8f24ef45e3345586f935ce87c0ec2a702b/official/jump-to-moment"
+      "description": "Describe a scene and the player jumps to it. Uses the episode's subtitles and the AI model you set up in izumi.",
+      "pluginApi": 4,
+      "url": "https://raw.githubusercontent.com/nickEatsBread/izumi-plugins/1711b543e574f0444b1e0f38edcb7b299e8c8143/official/jump-to-moment/plugin.json",
+      "sha256": "a4ec5cace49e6a88d2732edda486df779e706f694c3ed9dd6a116eb46f4d0fe0",
+      "bytes": 950,
+      "homepage": "https://github.com/nickEatsBread/izumi-plugins/tree/1711b543e574f0444b1e0f38edcb7b299e8c8143/official/jump-to-moment"
     },
     {
       "kind": "plugin",
