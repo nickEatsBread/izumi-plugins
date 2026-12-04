@@ -237,11 +237,52 @@ test('a plugin izumi would not run is refused', async () => {
   assert.match(await pluginError({ manifest: { main: { path: 'main.js', sha256: 'f'.repeat(64) } } }), /main.js does not match main.sha256/)
   assert.match(await pluginError({ manifest: { permissions: { scopes: ['library.write'] } } }), /unknown plugin permission "library.write"/)
   assert.match(await pluginError({ manifest: { permissions: { scopes: ['network'] } } }), /needs permissions.network/)
-  assert.match(await pluginError({ manifest: { pluginApi: 3 } }), /pluginApi from 1 to 2/)
+  assert.match(await pluginError({ manifest: { pluginApi: 4 } }), /pluginApi from 1 to 3/)
   assert.match(await pluginError({ manifest: { permissions: { scopes: ['network', 'signin'], network: { domains: [], fromSetting: 'endpoint', reason: 'x' } }, settings: [{ id: 'endpoint', type: 'url', label: 'Address' }] } }), /"signin" permission needs network domains/)
   assert.match(await pluginError({ manifest: { settings: [{ id: 'key', type: 'secret', label: 'Key', links: [{ label: 'Keys', url: 'http://example.com/' }] }] } }), /links must be https/)
   assert.match(await pluginError({ manifest: { id: 'other.plugin' } }), /has the id "other.plugin", the listing "example.plugin"/)
   assert.match(await pluginError({ manifest: { settings: [{ id: 'key', type: 'secret', label: 'Key', default: 'x' }] } }), /cannot have a default/)
+})
+
+// A player card (Plugin API 3): the plugin names the song, izumi draws the card and opens the search.
+const CARD = {
+  pluginApi: 3,
+  permissions: {
+    scopes: ['network', 'player.events', 'player.card'],
+    network: { domains: ['api.example.com', 'music.example.com', '*.tune.example'], reason: 'Looks the song up, and opens the search you pick.' },
+  },
+  settings: [{ id: 'platform', type: 'select', label: 'Search on', default: 'example', options: [{ value: 'example', label: 'Example Music' }, { value: 'other', label: 'Another' }] }],
+  card: { setting: 'platform', search: { example: 'https://music.example.com/search?q={q}', other: 'https://pop.tune.example/find/{q}' } },
+}
+const cardRefused = async (manifest) => (await buildStore({ sources: [], plugins: [runtime()], packs: [] }, pluginFixture({ manifest }).io)).errors[0]?.message ?? ''
+
+test('a player card (Plugin API 3) is accepted; what the user approves is still the scopes and the domains', async () => {
+  const { io } = pluginFixture({ manifest: CARD })
+  const { errors, grants, files } = await buildStore({ sources: [], plugins: [runtime()], packs: [] }, io)
+  assert.deepEqual(errors, [])
+  assert.equal(grants['example.plugin'], JSON.stringify({ scopes: ['network', 'player.card', 'player.events'], domains: ['*.tune.example', 'api.example.com', 'music.example.com'], fromSetting: null }))
+  assert.equal(JSON.parse(files['store.json']).entries[0].pluginApi, 3)
+  // The permission alone is fine: the plugin may send cards that only say what is playing.
+  assert.equal(await cardRefused({ pluginApi: 3, permissions: { scopes: ['player.card'] } }), '')
+})
+
+test('a card izumi would refuse is refused: its permission, the setting it names, and where a click may go', async () => {
+  const card = (value) => cardRefused({ ...CARD, card: value })
+  const outside = { ...CARD, permissions: { scopes: CARD.permissions.scopes, network: { domains: [], fromSetting: 'endpoint', reason: 'x' } }, settings: [{ id: 'endpoint', type: 'url', label: 'Address' }, ...CARD.settings] }
+  assert.match(await cardRefused({ ...CARD, permissions: { scopes: ['network', 'player.events'], network: CARD.permissions.network } }), /player card needs the "player.card" permission/)
+  assert.match(await card({ setting: 'endpoint', search: CARD.card.search }), /card.setting must name a "select" setting/)
+  assert.match(await card({ setting: 'platform', search: {} }), /between 1 and 20 search templates/)
+  assert.match(await card({ setting: 'platform', search: Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`p${i}`, 'https://music.example.com/?q={q}'])) }), /between 1 and 20 search templates/)
+  assert.match(await card({ setting: 'platform', search: null }), /plugin card.search must be an object/)
+  assert.match(await card({ setting: 'platform', search: { example: 'http://music.example.com/search?q={q}' } }), /must be an https page with {q} once/)
+  assert.match(await card({ setting: 'platform', search: { example: 'https://music.example.com/search' } }), /must be an https page with {q} once/)
+  assert.match(await card({ setting: 'platform', search: { example: 'https://music.example.com/search?q={q}&t={q}' } }), /must be an https page with {q} once/)
+  assert.match(await card({ setting: 'platform', search: { example: 'https://user:pass@music.example.com/?q={q}' } }), /must be an https page with {q} once/)
+  assert.match(await card({ setting: 'platform', search: { example: 'https://music.example.com/?' + 'q'.repeat(300) + '{q}' } }), /card search "example" is missing or too long/)
+  // Only the fixed domains count: not another host, not the apex of a wildcard, and not a typed address.
+  assert.match(await card({ setting: 'platform', search: { example: 'https://music.other.example/search?q={q}' } }), /on one of the plugin's network domains/)
+  assert.match(await card({ setting: 'platform', search: { example: 'https://tune.example/find/{q}' } }), /on one of the plugin's network domains/)
+  assert.match(await cardRefused(outside), /on one of the plugin's network domains/)
 })
 
 test('plugin listings name a plugin.json', () => {

@@ -51,7 +51,8 @@ Sources (what finds titles and streams) are not plugins: see [building a source]
 | `permissions.network` | Needed with `network`. `domains`: https hosts (`*.example.com` allowed). `fromSetting`: a `url` setting whose address the user types. `reason`: shown to the user before they install. |
 | `settings` | Up to 40. `type` is `text`, `secret`, `toggle`, `select` (with `options`), `number` or `url`. A secret can't have a `default`. `links` (up to 4 `{ label, url }`, https only) are pages izumi opens in the browser, such as where to get an API key. |
 | `panel` | A panel in the player, with its button label and prompt. Needs `player.panel`. |
-| `pluginApi` | `2` for the `signin` scope, secrets, the account block and setting links; izumi releases before them only run `1`. |
+| `card` | A card over the opening or ending that plays. `setting`: the `select` setting whose value picks where a click searches. `search`: each of that setting's values and the https page it opens, with `{q}` once where the search text goes. Every page must be on one of your fixed `network.domains`. Needs `player.card`. |
+| `pluginApi` | `3` for the player card. `2` for the `signin` scope, secrets, the account block and setting links; izumi releases before them only run `1`. |
 
 `plugin.json` may be at most 64 KB, and the main file at most 2 MB.
 
@@ -64,6 +65,7 @@ Sources (what finds titles and streams) are not plugins: see [building a source]
 | `player.subtitles` | `izumi.player.subtitles()`: the selected text subtitle track as cues. |
 | `player.control` | `izumi.player.seek(seconds)`. |
 | `player.panel` | `izumi.ui.setPanel(state)`: a prompt, steps and result cards that izumi draws. |
+| `player.card` | `izumi.ui.setCard(state)`: a card over the opening or ending that plays, for a plugin that knows what the song is. |
 | `signin` | Sign-in in the user's browser (OAuth with a loopback redirect). `izumi.signin.listen(path)` listens on a free port on this computer and returns `{ port }`; use `http://127.0.0.1:<port><path>` (or `localhost`) as the redirect URI. `izumi.signin.open(url)` opens the browser, only at an https address on your `network.domains`. `izumi.signin.wait()` returns the redirect's query parameters, or fails after 10 minutes or `izumi.signin.cancel()`. Check `state`, and use PKCE: izumi doesn't. Needs `network` with fixed domains. |
 
 Every plugin has its settings, 5 MB of storage and a log without asking.
@@ -90,12 +92,13 @@ export default {
 | `izumi.storage.get(key)`, `.set(key, value)`, `.delete(key)` | The plugin's own storage. |
 | `izumi.secrets.get(key)`, `.set(key, value)`, `.delete(key)` | Strings kept with the plugin's secret settings (up to 16 KB each), for tokens and keys from a sign-in. Only the plugin reads them; removing it deletes them. |
 | `izumi.fetch(url, { method, headers, body })` | `GET` or `POST` only. `{ status, ok, headers, text(), json() }`. |
-| `izumi.player.status()` | `{ open: false }`, or `{ open, title, episode, anilistId, position, duration, paused }`. |
+| `izumi.player.status()` | `{ open: false }`, or `{ open, title, episode, anilistId, position, duration, paused, segments }`. `segments` is `[{ kind: "op" | "ed", start, end }]`: the openings and endings of the episode that plays. |
 | `izumi.player.subtitles()` | `{ available, track, cues: [{ start, end, text }], tracks }`, or `{ available: false, reason }`. The cues are shifted by the user's subtitle delay. |
 | `izumi.player.seek(seconds)` | Seeks the player. |
 | `izumi.ui.setPanel({ activity, turns })` | Draws the player panel. A turn is `{ id, question, steps, text, seconds }`; a step is `{ label, state, icon, cards }`; a card is `{ id, title, subtitle, meta, quote, image: 'poster', icon }`. |
 | `izumi.ui.notice(text)` | A short notice in the player. |
 | `izumi.ui.setAccount({ text, buttons })` | The account block at the top of the plugin's settings: a line of text and up to 4 buttons `{ id, label, primary }`. A click sends an `account` event. |
+| `izumi.ui.setCard(state)` | The card over the opening or ending (below). `null` clears yours. |
 | `izumi.log(...parts)` | A line in the plugin's log (its page under **Settings → Sources and store → Plugins**). |
 | `izumi.on(name, handler)` | Panel events: `prompt` (`{ text }`), `select` (`{ id }` of a card), `stop` and `reset`. Settings: `account` (`{ id }` of an account button). |
 
@@ -103,6 +106,37 @@ The plugin runs in a Worker inside a sandboxed frame. `fetch`, `XMLHttpRequest`,
 `EventSource` are removed, and the frame's content security policy blocks every other connection.
 izumi stops a plugin that stops answering. Panels carry data only: izumi draws them, and the only
 image is the playing title's cover.
+
+## The player card (Plugin API 3)
+
+A plugin that knows the song in the opening or the ending can name it in a card over the video. The
+plugin sends text; izumi draws the card, decides when it shows, and is the only one that opens a page
+from it.
+
+```json
+"permissions": {
+  "scopes": ["network", "player.events", "player.card"],
+  "network": { "domains": ["api.example.com", "music.example.com"], "reason": "Looks the song up, and opens the search you pick." }
+},
+"settings": [
+  { "id": "platform", "type": "select", "label": "Search on", "default": "example", "options": [{ "value": "example", "label": "Example Music" }] }
+],
+"card": { "setting": "platform", "search": { "example": "https://music.example.com/search?q={q}" } }
+```
+
+- `izumi.player.status()` carries `segments`, so you learn when each opening and ending begins. Nothing
+  tells you when the playhead moves: ask for the status as often as you need it.
+- `izumi.ui.setCard(...)` sends the text: one object or a list, each
+  `{ segment: "op" | "ed", title, subtitle?, query? }`, with the title up to 120 characters and the rest
+  up to 200. `null` clears them. Nothing else is taken: no images and no markup.
+- `card.search` maps each value of the `select` setting to an https page with `{q}` once. Its host must
+  be one of your fixed `network.domains`, so list the search pages there even though your code never
+  fetches them: izumi opens the page itself, and your plugin never hands over an address. A click
+  searches `query`, or else the title and the subtitle.
+
+The card shows while the playhead is in that opening or ending and the controls are up. It never shows
+while an auto-skip takes the segment, over a menu or a plugin panel, on the small player or a floating
+one. An episode with no skip window gets no card, and one card shows at a time.
 
 ## Pinning the main file
 
