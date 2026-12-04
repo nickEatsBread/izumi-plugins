@@ -73,6 +73,19 @@
       "homepage": "https://github.com/nickEatsBread/izumi-plugins/tree/f1752b8f24ef45e3345586f935ce87c0ec2a702b/official/jump-to-moment"
     },
     {
+      "kind": "plugin",
+      "id": "watch.izumi.song-card",
+      "name": "Song card",
+      "version": "1.0.1",
+      "author": "Izumi",
+      "description": "Shows the song of the opening or ending that plays, as a card over the video. Click it to search on the music service you pick in the settings. Looks the song up on AnimeThemes, by the show's AniList ID.",
+      "pluginApi": 3,
+      "url": "https://raw.githubusercontent.com/nickEatsBread/izumi-plugins/750c78b928fa481f7abff9274d778af1da260398/official/song-card/plugin.json",
+      "sha256": "0ff3607d5c3402df50bc34805b500fdba4ae0d1590c0a8e561bb91b720fa0ebd",
+      "bytes": 2277,
+      "homepage": "https://github.com/nickEatsBread/izumi-plugins/tree/750c78b928fa481f7abff9274d778af1da260398/official/song-card"
+    },
+    {
       "kind": "pack",
       "id": "crunchy-deck",
       "name": "CrunchyDeck for izumi",
