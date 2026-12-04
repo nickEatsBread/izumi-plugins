@@ -277,8 +277,8 @@ export async function resolveSource(listing, io, { verify = true } = {}) {
 
 // What izumi's plugin runtime accepts in plugin.json (src/lib/plugins/manifest.ts in the client).
 // Keep these in step with it.
-const PLUGIN_SCOPES = ['network', 'signin', 'player.events', 'player.control', 'player.subtitles', 'player.panel', 'player.card']
-const PLUGIN_API = 3
+const PLUGIN_SCOPES = ['network', 'signin', 'player.events', 'player.control', 'player.subtitles', 'player.panel', 'player.card', 'ai']
+const PLUGIN_API = 4
 const SETTING_TYPES = ['text', 'secret', 'toggle', 'select', 'number', 'url']
 const PLUGIN_ID = /^[a-z0-9]+(?:[.-][a-z0-9]+)+$/
 const DOMAIN = /^(\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
