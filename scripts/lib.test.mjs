@@ -237,7 +237,7 @@ test('a plugin izumi would not run is refused', async () => {
   assert.match(await pluginError({ manifest: { main: { path: 'main.js', sha256: 'f'.repeat(64) } } }), /main.js does not match main.sha256/)
   assert.match(await pluginError({ manifest: { permissions: { scopes: ['library.write'] } } }), /unknown plugin permission "library.write"/)
   assert.match(await pluginError({ manifest: { permissions: { scopes: ['network'] } } }), /needs permissions.network/)
-  assert.match(await pluginError({ manifest: { pluginApi: 5 } }), /pluginApi from 1 to 4/)
+  assert.match(await pluginError({ manifest: { pluginApi: 6 } }), /pluginApi from 1 to 5/)
   assert.match(await pluginError({ manifest: { permissions: { scopes: ['network', 'signin'], network: { domains: [], fromSetting: 'endpoint', reason: 'x' } }, settings: [{ id: 'endpoint', type: 'url', label: 'Address' }] } }), /"signin" permission needs network domains/)
   assert.match(await pluginError({ manifest: { settings: [{ id: 'key', type: 'secret', label: 'Key', links: [{ label: 'Keys', url: 'http://example.com/' }] }] } }), /links must be https/)
   assert.match(await pluginError({ manifest: { id: 'other.plugin' } }), /has the id "other.plugin", the listing "example.plugin"/)
@@ -273,6 +273,34 @@ test('asking the AI model the user set up (Plugin API 4) is accepted with the ai
   // No key and no address of its own: izumi holds those, so the grant has no domains.
   assert.equal(grants['example.plugin'], JSON.stringify({ scopes: ['ai', 'player.events', 'player.panel'], domains: [], fromSetting: null }))
   assert.equal(JSON.parse(files['store.json']).entries[0].pluginApi, 4)
+})
+
+// Comments in the discussion panel (Plugin API 5): the plugin sends plain text, and is told which
+// source plays only with a scope of its own.
+const COMMENTS = {
+  pluginApi: 5,
+  permissions: { scopes: ['network', 'comments', 'comments.source'], network: { domains: ['watch.example'], reason: 'Reads the comments of the episode page.' } },
+  comments: { label: 'Example' },
+}
+const commentsRefused = async (manifest) => (await buildStore({ sources: [], plugins: [runtime()], packs: [] }, pluginFixture({ manifest }).io)).errors[0]?.message ?? ''
+
+test('comments in the discussion panel (Plugin API 5) are accepted with the comments permission and a label; being told the source is a scope the user approves', async () => {
+  const { io } = pluginFixture({ manifest: COMMENTS })
+  const { errors, grants, files } = await buildStore({ sources: [], plugins: [runtime()], packs: [] }, io)
+  assert.deepEqual(errors, [])
+  assert.equal(grants['example.plugin'], JSON.stringify({ scopes: ['comments', 'comments.source', 'network'], domains: ['watch.example'], fromSetting: null }))
+  assert.equal(JSON.parse(files['store.json']).entries[0].pluginApi, 5)
+  // Without the source scope it still brings comments, and is told no source.
+  assert.equal(await commentsRefused({ pluginApi: 5, permissions: { scopes: ['comments'] }, comments: { label: 'Example' } }), '')
+})
+
+test('comments izumi would refuse are refused: the permission, the label, and the source scope on its own', async () => {
+  assert.match(await commentsRefused({ pluginApi: 5, permissions: { scopes: ['network'], network: COMMENTS.permissions.network }, comments: { label: 'Example' } }), /comments need the "comments" permission/)
+  assert.match(await commentsRefused({ pluginApi: 5, permissions: { scopes: ['comments'] } }), /the "comments" permission needs comments.label/)
+  assert.match(await commentsRefused({ pluginApi: 5, permissions: { scopes: ['comments'] }, comments: { label: '' } }), /plugin comments.label is missing or too long/)
+  assert.match(await commentsRefused({ pluginApi: 5, permissions: { scopes: ['comments'] }, comments: { label: 'x'.repeat(41) } }), /plugin comments.label is missing or too long/)
+  assert.match(await commentsRefused({ pluginApi: 5, permissions: { scopes: ['comments.source'] }, comments: { label: 'Example' } }), /comments need the "comments" permission/)
+  assert.match(await commentsRefused({ pluginApi: 5, permissions: { scopes: ['comments.source'] } }), /the "comments.source" permission needs "comments"/)
 })
 
 test('a card izumi would refuse is refused: its permission, the setting it names, and where a click may go', async () => {
