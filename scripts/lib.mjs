@@ -277,8 +277,8 @@ export async function resolveSource(listing, io, { verify = true } = {}) {
 
 // What izumi's plugin runtime accepts in plugin.json (src/lib/plugins/manifest.ts in the client).
 // Keep these in step with it.
-const PLUGIN_SCOPES = ['network', 'signin', 'player.events', 'player.control', 'player.subtitles', 'player.panel', 'player.card', 'ai']
-const PLUGIN_API = 4
+const PLUGIN_SCOPES = ['network', 'signin', 'player.events', 'player.control', 'player.subtitles', 'player.panel', 'player.card', 'ai', 'comments', 'comments.source']
+const PLUGIN_API = 5
 const SETTING_TYPES = ['text', 'secret', 'toggle', 'select', 'number', 'url']
 const PLUGIN_ID = /^[a-z0-9]+(?:[.-][a-z0-9]+)+$/
 const DOMAIN = /^(\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
@@ -397,6 +397,15 @@ export function checkPluginManifest(raw) {
       need(cardPage(template, domains), `plugin card search "${value}" must be an https page with {q} once, on one of the plugin's network domains`)
     }
   }
+  if (raw.comments !== undefined) {
+    need(scopes.includes('comments'), 'comments need the "comments" permission')
+    // The label is the thread's tab in the discussion panel.
+    field(object(raw.comments, 'comments').label, 'comments.label', 40)
+  } else {
+    need(!scopes.includes('comments'), 'the "comments" permission needs comments.label: the name of its tab')
+  }
+  // Being told which source plays is for a plugin that brings comments, and for nothing else.
+  need(!scopes.includes('comments.source') || scopes.includes('comments'), 'the "comments.source" permission needs "comments"')
   const grant = JSON.stringify({ scopes: [...scopes].sort(), domains: [...domains].sort(), fromSetting: fromSetting ?? null })
   return { id, name, version, author, description, pluginApi: raw.pluginApi, main: { path: mainPath, sha256: mainSha }, grant }
 }

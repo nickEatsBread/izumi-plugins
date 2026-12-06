@@ -52,7 +52,8 @@ Sources (what finds titles and streams) are not plugins: see [building a source]
 | `settings` | Up to 40. `type` is `text`, `secret`, `toggle`, `select` (with `options`), `number` or `url`. A secret can't have a `default`. `links` (up to 4 `{ label, url }`, https only) are pages izumi opens in the browser, such as where to get an API key. |
 | `panel` | A panel in the player, with its button label and prompt. Needs `player.panel`. |
 | `card` | A card over the opening or ending that plays. `setting`: the `select` setting whose value picks where a click searches. `search`: each of that setting's values and the https page it opens, with `{q}` once where the search text goes. Every page must be on one of your fixed `network.domains`. Needs `player.card`. |
-| `pluginApi` | `4` for asking the AI model the user set up in izumi. `3` for the player card. `2` for the `signin` scope, secrets, the account block and setting links; izumi releases before them only run `1`. |
+| `comments` | Threads in the player's discussion panel. `label`: your thread's tab, 40 characters at most. Needs `comments`. |
+| `pluginApi` | `5` for comments in the discussion panel. `4` for asking the AI model the user set up in izumi. `3` for the player card. `2` for the `signin` scope, secrets, the account block and setting links; izumi releases before them only run `1`. |
 
 `plugin.json` may be at most 64 KB, and the main file at most 2 MB.
 
@@ -67,6 +68,8 @@ Sources (what finds titles and streams) are not plugins: see [building a source]
 | `player.panel` | `izumi.ui.setPanel(state)`: a prompt, steps and result cards that izumi draws. |
 | `player.card` | `izumi.ui.setCard(state)`: a card over the opening or ending that plays, for a plugin that knows what the song is. |
 | `ai` | `izumi.ai.model()` and `izumi.ai.ask(...)`: ask the one AI model the user set up in izumi, on their key. The plugin never sees the key or the server's address. |
+| `comments` | `izumi.ui.setComments(request, threads)`: threads in the player's discussion panel. izumi sends a `comments` event when the user opens the discussion. |
+| `comments.source` | With `comments`: the `comments` event also says which source the episode plays from, and the page of the episode on its site when izumi knows one. Ask for it only if your plugin does something with that; a plugin without it is told no source. |
 | `signin` | Sign-in in the user's browser (OAuth with a loopback redirect). `izumi.signin.listen(path)` listens on a free port on this computer and returns `{ port }`; use `http://127.0.0.1:<port><path>` (or `localhost`) as the redirect URI. `izumi.signin.open(url)` opens the browser, only at an https address on your `network.domains`. `izumi.signin.wait()` returns the redirect's query parameters, or fails after 10 minutes or `izumi.signin.cancel()`. Check `state`, and use PKCE: izumi doesn't. Needs `network` with fixed domains. |
 
 Every plugin has its settings, 5 MB of storage and a log without asking.
@@ -100,10 +103,11 @@ export default {
 | `izumi.ui.notice(text)` | A short notice in the player. |
 | `izumi.ui.setAccount({ text, buttons })` | The account block at the top of the plugin's settings: a line of text and up to 4 buttons `{ id, label, primary }`. A click sends an `account` event. |
 | `izumi.ui.setCard(state)` | The card over the opening or ending (below). `null` clears yours. |
+| `izumi.ui.setComments(request, threads)` | Your threads in the discussion panel (below). `null` says you have none for that episode. |
 | `izumi.ai.model()` | `{ provider, model }`, the AI model the user set up in izumi, or `null` (below). |
 | `izumi.ai.ask({ prompt, system?, maxTokens? })` | The model's answer to one question, as text (below). |
 | `izumi.log(...parts)` | A line in the plugin's log (its page under **Settings → Sources and store → Plugins**). |
-| `izumi.on(name, handler)` | Panel events: `prompt` (`{ text }`), `select` (`{ id }` of a card), `stop` and `reset`. Settings: `account` (`{ id }` of an account button). |
+| `izumi.on(name, handler)` | Panel events: `prompt` (`{ text }`), `select` (`{ id }` of a card), `stop` and `reset`. Settings: `account` (`{ id }` of an account button). Discussion: `comments` (`{ request, anilistId, malId, titles, episode, isMovie, source? }`, below). |
 
 The plugin runs in a Worker inside a sandboxed frame. `fetch`, `XMLHttpRequest`, `WebSocket` and
 `EventSource` are removed, and the frame's content security policy blocks every other connection.
@@ -164,6 +168,56 @@ is a complete example.
 - A failure rejects with an `Error` whose message starts with its kind, then a sentence:
   `unset` (no model is set up), `auth`, `quota`, `rate`, `endpoint`, `network` or `response`. `rate`
   says how long to wait when the service did. Show the sentence as it is, or act on the kind.
+
+## Comments in the discussion panel (Plugin API 5)
+
+A plugin can bring discussion threads to the player's discussion panel. It is how a source that cannot
+speak for itself gets its comments there: an extension written for another app's format has nowhere to
+put its own, and a plugin that knows that site can bring them instead.
+
+```json
+"permissions": {
+  "scopes": ["network", "comments", "comments.source"],
+  "network": { "domains": ["watch.example"], "reason": "Reads the comments of the episode page." }
+},
+"comments": { "label": "Example" }
+```
+
+- **`comments`** is the permission, and **`comments.label`** is your thread's tab. The install page
+  says: "Bring comments to the discussion panel".
+- **`comments.source`** is a permission of its own, for a plugin that brings the comments of the site
+  the episode plays from. The install page says: "See which source you play from, and the page of its
+  episode". Ask for it only if your plugin does something with the source.
+- izumi sends a `comments` event when the user opens the discussion of an episode, and again when the
+  playing stream's source changes under it:
+
+  ```js
+  izumi.on('comments', async (ask) => {
+    // { request, anilistId, malId, titles, episode, isMovie, source?: { name, url? } }
+    const page = await izumi.fetch(ask.source.url)
+    const comments = readTheComments(page)
+    await izumi.ui.setComments(ask.request, [{ own: true, title: `Episode ${ask.episode}`, url: ask.source.url, comments }])
+  })
+  ```
+
+  `titles` are the title's romaji, English and preferred names. `source` is there only with
+  `comments.source`: the source's name as the picker shows it, and `url`, the page of the episode on
+  its site, when izumi knows one. Never the stream's own address.
+- Answer with **`izumi.ui.setComments(request, threads)`**: `null` for nothing, else one thread or a
+  list of up to four. A thread is `{ own?, title?, url?, embedUrl?, count?, comments? }`, and a comment
+  is `{ id, author?, body, score?, createdAt?, url?, replies? }`. Comments are plain text: no markup
+  and no images. izumi keeps at most 50 comments at each level and 150 with their replies, 4,000
+  characters a body, and draws them itself.
+- **Every address must be an https page on one of your fixed `network.domains`**: the thread's `url`,
+  its `embedUrl` and each comment's `url`. The user only opens, and the panel only frames, what they
+  approved at install. Anything else is left out, and your plugin's log says what went.
+- **`own: true`** marks a thread as the stream's own discussion. When the source brings no comments of
+  its own, the first plugin asked that marks one is shown first and the panel opens on it. Your other
+  threads are ordinary ones behind those. One frame shows at a time, so only the `own` thread may have
+  an `embedUrl`, and the user is asked once per origin before it loads.
+- You have two minutes to answer. A late answer, a second one, or one to a request you were asked
+  again for, is ignored. Answers stand for ten minutes, so nothing is asked of your plugin again
+  meanwhile. Fetch only when you are asked: nothing reaches your plugin while the discussion is closed.
 
 ## Pinning the main file
 
